@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>老师填写可用时间 — 排班工具</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>📅 排班工具</h1>
+  <nav>
+    <a href="/" class="active">填写可用时间</a>
+    <a href="/admin.html">管理后台</a>
+  </nav>
+</header>
+
+<main>
+  <!-- Step 1: Teacher identity -->
+  <div class="card" id="step-identity">
+    <h2>第一步：确认身份</h2>
+    <div class="form-grid">
+      <div class="form-row">
+        <label for="teacher-name">姓名</label>
+        <input type="text" id="teacher-name" placeholder="张老师">
+      </div>
+      <div class="form-row">
+        <label for="teacher-email">邮箱（用于接收通知）</label>
+        <input type="email" id="teacher-email" placeholder="teacher@school.com">
+      </div>
+    </div>
+    <div class="btn-row">
+      <button class="btn btn-primary" onclick="registerTeacher()">确认身份</button>
+    </div>
+    <p id="identity-msg" style="margin-top:10px;font-size:.85rem;color:#16a34a;display:none"></p>
+  </div>
+
+  <!-- Step 2: Availability -->
+  <div class="card" id="step-avail" style="display:none">
+    <h2>第二步：选择本周可用日期</h2>
+
+    <div class="form-row">
+      <label>本周（<span id="week-label"></span>）我可以来：</label>
+      <div class="day-picker">
+        <input type="checkbox" id="d0" value="周一"><label for="d0">周一</label>
+        <input type="checkbox" id="d1" value="周二"><label for="d1">周二</label>
+        <input type="checkbox" id="d2" value="周三"><label for="d2">周三</label>
+        <input type="checkbox" id="d3" value="周四"><label for="d3">周四</label>
+        <input type="checkbox" id="d4" value="周五"><label for="d4">周五</label>
+        <input type="checkbox" id="d5" value="周六"><label for="d5">周六</label>
+        <input type="checkbox" id="d6" value="周日"><label for="d6">周日</label>
+      </div>
+    </div>
+
+    <div class="btn-row">
+      <button class="btn btn-primary" onclick="submitAvailability()">提交</button>
+    </div>
+  </div>
+
+  <!-- Submitted confirmation -->
+  <div class="card" id="step-done" style="display:none">
+    <h2>✅ 提交成功</h2>
+    <p id="done-msg" style="color:var(--gray-600);line-height:1.6"></p>
+    <div class="btn-row" style="margin-top:16px">
+      <button class="btn btn-primary btn-sm" onclick="editAgain()">修改提交</button>
+    </div>
+  </div>
+</main>
+
+<div id="toast"></div>
+
+<script>
+let currentTeacherId = null;
+
+function getWeekStart() {
+  const d = new Date();
+  const day = d.getDay();
+  const diff = d.getDate() - day + (day === 0 ? -6 : 1);
+  d.setDate(diff);
+  return d.toISOString().slice(0, 10);
+}
+
+function formatWeekLabel(weekStart) {
+  const d = new Date(weekStart + 'T00:00:00');
+  const end = new Date(d); end.setDate(end.getDate() + 6);
+  const fmt = dt => `${dt.getMonth()+1}/${dt.getDate()}`;
+  return `${fmt(d)} — ${fmt(end)}`;
+}
+
+document.getElementById('week-label').textContent = formatWeekLabel(getWeekStart());
+
+async function registerTeacher() {
+  const name  = document.getElementById('teacher-name').value.trim();
+  const email = document.getElementById('teacher-email').value.trim();
+  if (!name || !email) return showToast('请填写姓名和邮箱', 'error');
+
+  // Try to find existing teacher first by listing all teachers
+  let res = await fetch('/api/teachers');
+  const teachers = await res.json();
+  let teacher = teachers.find(t => t.email === email);
+
+  if (!teacher) {
+    res = await fetch('/api/teachers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, email }),
+    });
+    if (!res.ok) {
+      const err = await res.json();
+      return showToast(err.error || '注册失败', 'error');
+    }
+    teacher = await res.json();
+  }
+
+  currentTeacherId = teacher.id;
+  document.getElementById('identity-msg').textContent = `欢迎，${teacher.name}！`;
+  document.getElementById('identity-msg').style.display = 'block';
+  document.getElementById('step-avail').style.display = 'block';
+
+  // Pre-fill existing availability
+  const week = getWeekStart();
+  const availRes = await fetch(`/api/availability?week=${week}`);
+  const avails = await availRes.json();
+  const mine = avails.find(a => a.teacher_id === currentTeacherId);
+  if (mine) {
+    mine.days.forEach(day => {
+      document.querySelectorAll('.day-picker input[type=checkbox]').forEach(cb => {
+        if (cb.value === day) cb.checked = true;
+      });
+    });
+  }
+}
+
+async function submitAvailability() {
+  if (!currentTeacherId) return showToast('请先确认身份', 'error');
+  const days = [...document.querySelectorAll('.day-picker input:checked')].map(cb => cb.value);
+  if (days.length === 0) return showToast('至少选择一天', 'error');
+
+  const res = await fetch('/api/availability', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ teacher_id: currentTeacherId, days }),
+  });
+  if (!res.ok) return showToast('提交失败', 'error');
+
+  document.getElementById('step-avail').style.display = 'none';
+  document.getElementById('step-done').style.display = 'block';
+  document.getElementById('done-msg').innerHTML =
+    `您选择了：<strong>${days.join('、')}</strong><br>管理员将据此安排课表，安排后您会收到邮件确认。`;
+  showToast('提交成功！', 'success');
+}
+
+function editAgain() {
+  document.getElementById('step-done').style.display = 'none';
+  document.getElementById('step-avail').style.display = 'block';
+}
+
+let toastTimer;
+function showToast(msg, type = '') {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.className = 'show ' + type;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.className = ''; }, 3000);
+}
+</script>
+</body>
+</html>
